@@ -54,8 +54,7 @@ public sealed class FileOperationsUtil(
             if (documentPath is null)
                 throw new InvalidOperationException("Upstash OpenAPI document download failed.");
 
-            string document = await fileUtil.Read(documentPath, cancellationToken: cancellationToken);
-            if (!document.TrimStart().StartsWith('{'))
+            if (!await StartsWithJsonObject(documentPath, cancellationToken))
             {
                 string convertedPath = Path.Combine(stagingDirectory, "openapi.converted.json");
                 await yamlUtil.SaveAsJson(documentPath, convertedPath, cancellationToken: cancellationToken);
@@ -74,8 +73,7 @@ public sealed class FileOperationsUtil(
             string stagedProjectPath = Path.Combine(generatedDirectory, $"{Constants.Library}.csproj");
             // FileUtil.Copy overwrites; staging must fail if this project already exists.
             File.Copy(projectPath, stagedProjectPath);
-            await dotnetUtil.Restore(stagedProjectPath, cancellationToken: cancellationToken);
-            if (!await dotnetUtil.Build(stagedProjectPath, true, "Release", false, cancellationToken: cancellationToken))
+            if (!await dotnetUtil.Build(stagedProjectPath, true, "Release", restore: true, cancellationToken: cancellationToken))
                 throw new InvalidOperationException("Generated Upstash client failed to build; existing source was preserved.");
 
             // The client project contains generated C# only. Keep project files, build output, and metadata intact.
@@ -125,5 +123,27 @@ public sealed class FileOperationsUtil(
             throw new InvalidOperationException("The generated source directory cannot contain directory links.");
         foreach (string child in Directory.EnumerateDirectories(directory))
             EnsureNoLinkedDirectories(child);
+    }
+
+    private async ValueTask<bool> StartsWithJsonObject(string path, CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(fileUtil.OpenRead(path), bufferSize: 128);
+        char[] buffer = System.Buffers.ArrayPool<char>.Shared.Rent(128);
+        try
+        {
+            int count;
+            while ((count = await reader.ReadAsync(buffer.AsMemory(0, 128), cancellationToken)) != 0)
+            {
+                ReadOnlySpan<char> text = buffer.AsSpan(0, count).TrimStart();
+                if (!text.IsEmpty)
+                    return text[0] == '{';
+            }
+
+            return false;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<char>.Shared.Return(buffer, clearArray: true);
+        }
     }
 }
