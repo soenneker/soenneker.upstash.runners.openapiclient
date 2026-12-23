@@ -1,3 +1,4 @@
+using Soenneker.Utils.Directory.Abstract;
 using Soenneker.Utils.File.Abstract;
 using System;
 using System.IO;
@@ -25,7 +26,7 @@ public sealed class FileOperationsUtil(
     IFileDownloadUtil fileDownloadUtil,
     IKiotaUtil kiotaUtil,
     IOpenApiFixer openApiFixer,
-    IYamlUtil yamlUtil, IFileUtil fileUtil) : IFileOperationsUtil
+    IYamlUtil yamlUtil, IFileUtil fileUtil, IDirectoryUtil directoryUtil) : IFileOperationsUtil
 {
     public async ValueTask Process(CancellationToken cancellationToken = default)
     {
@@ -44,7 +45,7 @@ public sealed class FileOperationsUtil(
 
         // Generate and compile separately so a failed download, generation, or build preserves the existing client.
         string stagingDirectory = Path.Combine(Path.GetTempPath(), "soenneker-upstash", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(stagingDirectory);
+        await fileUtil.CreateDirectory(stagingDirectory, cancellationToken: cancellationToken);
         try
         {
             string documentUrl = configuration["Upstash:ClientGenerationUrl"] ??
@@ -78,20 +79,20 @@ public sealed class FileOperationsUtil(
 
             // The client project contains generated C# only. Keep project files, build output, and metadata intact.
             EnsureNoLinkedDirectories(srcDirectory);
-            foreach (string file in Directory.EnumerateFiles(srcDirectory, "*.cs", SearchOption.AllDirectories))
+            foreach (string file in await directoryUtil.GetFilesByExtension(srcDirectory, ".cs", recursive: true, cancellationToken: cancellationToken))
             {
                 if (IsBuildOutput(srcDirectory, file))
                     continue;
                 await fileUtil.Delete(file, cancellationToken: cancellationToken);
             }
 
-            foreach (string file in Directory.EnumerateFiles(generatedDirectory, "*", SearchOption.AllDirectories))
+            foreach (string file in await directoryUtil.GetFilesByExtension(generatedDirectory, "", true, cancellationToken))
             {
                 if (IsBuildOutput(generatedDirectory, file) || file.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
                     file.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
                     continue;
                 string destination = Path.Combine(srcDirectory, Path.GetRelativePath(generatedDirectory, file));
-                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                await fileUtil.CreateDirectory(Path.GetDirectoryName(destination)!, cancellationToken: cancellationToken);
                 await fileUtil.Copy(file, destination, cancellationToken: cancellationToken);
             }
             await fileUtil.Copy(fixedPath, Path.Combine(gitDirectory, "openapi.fixed.json"), cancellationToken: cancellationToken);
@@ -106,7 +107,7 @@ public sealed class FileOperationsUtil(
         }
         finally
         {
-            Directory.Delete(stagingDirectory, recursive: true);
+            await directoryUtil.Delete(stagingDirectory);
         }
     }
 
